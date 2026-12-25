@@ -40,6 +40,9 @@ ieee-fraud-detection/
   - Demo UI (downstream, if added): `streamlit` (consuming `Member_04_Sequence_Engineering/artifacts/demo_scenarios.joblib`)
 - **Test Runner:** `pytest -q` (pytest 9.x installed)
 - **Syntax / Quick Check:** `python -m py_compile <path/to/file.py>` (no linter such as `ruff` or `flake8` is currently installed)
+- **Training Hardware:** Final model training runs on an NVIDIA RTX 5090 (32 GB VRAM, Blackwell `sm_120`), which needs a PyTorch wheel built for CUDA 12.8 or newer.
+- **Dependency Split:** `requirements.txt` pins preprocessing/runtime packages only and must never list `torch`. PyTorch is installed separately from `requirements-torch-cu128.txt` (training) or `requirements-torch-cpu.txt` (CPU-only machines), so CUDA wheels never clash across Windows and Linux.
+- **CPU Compatibility:** Local tests and Streamlit inference must run without a GPU. Select the device at runtime, never hardcode `.cuda()`, and load checkpoints with `map_location`.
 - **Version Control Note:** If the repo is not yet initialized with `git`, avoid destructive changes and verify diffs/files carefully; once initialized, use `git status` and `git diff`.
 
 ---
@@ -75,6 +78,7 @@ ieee-fraud-detection/
    - Never modify, overwrite, or delete:
      - Raw datasets (`*.csv` in root and `results/`)
      - Precomputed preprocessing/sequence artifacts (`Member_03_Preprocessing/artifacts/*`, `Member_04_Sequence_Engineering/artifacts/*`)
+     - Versioned artifacts once generated (`artifacts/v2/*`); write changes to a new version folder instead
      - Model checkpoints (`*.pt`, `*.pth`, `*.ckpt`, `*.onnx`, `*.safetensors`)
      - Environment/secret files (`.env`, `.env.*`)
      - Existing EDA reports/plots (`Member_02_Delivery/*`)
