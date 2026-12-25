@@ -77,7 +77,22 @@ ieee-fraud-detection/
 - **Training Hardware:** Final model training runs on an NVIDIA RTX 5090 (32 GB VRAM, Blackwell `sm_120`), which needs a PyTorch wheel built for CUDA 12.8 or newer.
 - **Dependency Split:** `requirements.txt` pins preprocessing/runtime packages only and must never list `torch`. PyTorch is installed separately from `requirements-torch-cu128.txt` (training) or `requirements-torch-cpu.txt` (CPU-only machines), so CUDA wheels never clash across Windows and Linux.
 - **CPU Compatibility:** Local tests and Streamlit inference must run without a GPU. Select the device at runtime, never hardcode `.cuda()`, and load checkpoints with `map_location`.
+- **Remote Training:** See "Remote Training Workflow" below.
 - **Version Control Note:** If the repo is not yet initialized with `git`, avoid destructive changes and verify diffs/files carefully; once initialized, use `git status` and `git diff`.
+
+### Remote Training Workflow (Vast.ai RTX 5090)
+
+- **Local (Windows):** all coding, CPU smoke tests and diff review.
+- **Pod (Linux):** training only, run headlessly over SSH inside `tmux` on a rented Vast.ai RTX 5090 (32 GB VRAM, Blackwell `sm_120`, CUDA 12.8+). Never store personal credentials on the pod.
+- **Transfer to the pod:** only the Git repo and `artifacts/v2/` (1.13 GB). Raw CSVs stay local. Verify checksums after copying.
+- **Pod setup:** Python 3.12, then `requirements-torch-cu128.txt` and `requirements.txt`, installed separately. Fix code locally and transfer it again; do not edit it on the pod.
+- **Training entry point:** one non-interactive CLI that needs no prompts, browser or notebook, and exits non-zero on failure. It must support:
+  - multi-seed sweeps, e.g. `--seeds 13 14 15`
+  - GPU-resident data and batch gathering
+  - `bfloat16` autocast and TF32
+  - early stopping on validation PR-AUC, and F1 threshold tuning on validation only
+  - an automatic checkpoint reload-parity check, including a CPU reload for Streamlit
+- **Run output:** one compact folder per run (`checkpoints/`, `comparison.json`, per-seed metrics and logs), gitignored and ready to `scp` back to Windows. Copy it back before destroying the pod.
 
 ---
 
@@ -97,7 +112,9 @@ ieee-fraud-detection/
 
 3. **Strict Data Leakage Prevention**
    - Respect chronological ordering by `TransactionDT` (`Train` -> `Validation` -> `Test`, currently 70% / 15% / 15%).
-   - Fit all imputers, scalers, encoders, thresholds, and any stateful sequence/aggregation statistics **exclusively on the training split**, then transform validation and test splits.
+   - Fit all imputers, scalers, encoders, class weights, and any stateful sequence/aggregation statistics **exclusively on the training split**, then transform validation and test splits.
+   - Use the **validation split only** for early stopping, model and hyperparameter selection, probability calibration, and decision-threshold tuning.
+   - Keep the **test split strictly for final evaluation**. Never use test results to choose a model, seed, hyperparameter, calibration, or threshold.
    - Sequence builders must remain strictly causal (only past/current transactions up to `TransactionDT`, never future transactions).
    - Never leak `TransactionID`, `isFraud`, or future target/feature statistics into model inputs.
 
