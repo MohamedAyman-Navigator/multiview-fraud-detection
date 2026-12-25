@@ -14,10 +14,10 @@ ieee-fraud-detection/
 │   ├── preprocessing.py
 │   └── artifacts/                     # encoder.joblib, imputers_and_cols.joblib, scaler.joblib, splits_preprocessed.npz
 ├── Member_04_Sequence_Engineering/    # Per-card causal sequence builder (SEQ_LEN=5)
-│   ├── sequence_eng.py
+│   ├── sequence_eng.py                # Only canonical sequence script (do not add copies elsewhere)
 │   └── artifacts/                     # sequences_lstm.npz, sequence_metadata.joblib, demo_scenarios.joblib
 ├── results/                           # Merged dataset (merged_train_data.csv) and EDA CSV outputs
-├── sequence_eng.py                    # Root copy of sequence engineering script (do not rely on hardcoded path)
+├── tests/                             # Synthetic CPU-only smoke tests for preprocessing and sequences
 ├── train_transaction.csv              # Raw IEEE-CIS training transactions (READ-ONLY)
 ├── train_identity.csv                 # Raw IEEE-CIS training identity (READ-ONLY)
 ├── test_transaction.csv               # Raw IEEE-CIS test transactions (READ-ONLY)
@@ -27,7 +27,7 @@ ieee-fraud-detection/
 └── .agent-tasks/                      # Scoped task briefs (gitignored)
 ```
 
-> **Note on planned / downstream modules:** No `requirements.txt`, `pyproject.toml`, `src/`, `tests/`, `app/`, or `notebooks/` directories exist yet. When downstream modeling (PyTorch LSTM / hybrid MLP+LSTM), Streamlit demo UI (consuming `demo_scenarios.joblib`), or unit tests are added, place them in dedicated directories (`src/`, `tests/`, `app/`, `notebooks/`, or new `Member_XX_*` folders) as specified in `.agent-tasks/current-task.md`.
+> **Note on planned / downstream modules:** No `requirements.txt`, `pyproject.toml`, `src/`, `app/`, or `notebooks/` directories exist yet. When downstream modeling (PyTorch LSTM / hybrid MLP+LSTM), Streamlit demo UI (consuming `demo_scenarios.joblib`), or unit tests are added, place them in dedicated directories (`src/`, `tests/`, `app/`, `notebooks/`, or new `Member_XX_*` folders) as specified in `.agent-tasks/current-task.md`.
 
 ---
 
