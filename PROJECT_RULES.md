@@ -11,13 +11,18 @@ ieee-fraud-detection/
 ├── Member_02_Delivery/                # EDA & merge reports, summary CSVs, and PNG plots
 │   └── Member_02_Final_Report.txt
 ├── Member_03_Preprocessing/           # Chronological split, imputation, scaling, encoding
-│   ├── preprocessing.py
-│   └── artifacts/                     # encoder.joblib, imputers_and_cols.joblib, scaler.joblib, splits_preprocessed.npz
-├── Member_04_Sequence_Engineering/    # Per-card causal sequence builder (SEQ_LEN=5)
-│   ├── sequence_eng.py                # Only canonical sequence script (do not add copies elsewhere)
-│   └── artifacts/                     # sequences_lstm.npz, sequence_metadata.joblib, demo_scenarios.joblib
+│   ├── preprocessing.py               # v2: writes the flat table to artifacts/v2/
+│   └── artifacts/                     # v1, superseded (first 100,000 rows); keep unchanged
+├── Member_04_Sequence_Engineering/    # Per-card causal sequence index (SEQ_LEN=5)
+│   ├── sequence_eng.py                # v2: only canonical sequence script (do not add copies elsewhere)
+│   └── artifacts/                     # v1, superseded; keep unchanged
+├── artifacts/v2/                      # Current model inputs, all 590,540 rows (gitignored, see "v2 Artifact Schema")
 ├── results/                           # Merged dataset (merged_train_data.csv) and EDA CSV outputs
-├── tests/                             # Synthetic CPU-only smoke tests for preprocessing and sequences
+├── tests/                             # Synthetic CPU-only tests for preprocessing and sequences
+├── requirements.txt                   # Pinned preprocessing/runtime packages (never torch)
+├── requirements-dev.txt               # requirements.txt plus pytest
+├── requirements-torch-cu128.txt       # PyTorch for GPU training
+├── requirements-torch-cpu.txt         # PyTorch for CPU-only machines
 ├── train_transaction.csv              # Raw IEEE-CIS training transactions (READ-ONLY)
 ├── train_identity.csv                 # Raw IEEE-CIS training identity (READ-ONLY)
 ├── test_transaction.csv               # Raw IEEE-CIS test transactions (READ-ONLY)
@@ -27,7 +32,36 @@ ieee-fraud-detection/
 └── .agent-tasks/                      # Scoped task briefs (gitignored)
 ```
 
-> **Note on planned / downstream modules:** No `requirements.txt`, `pyproject.toml`, `src/`, `app/`, or `notebooks/` directories exist yet. When downstream modeling (PyTorch LSTM / hybrid MLP+LSTM), Streamlit demo UI (consuming `demo_scenarios.joblib`), or unit tests are added, place them in dedicated directories (`src/`, `tests/`, `app/`, `notebooks/`, or new `Member_XX_*` folders) as specified in `.agent-tasks/current-task.md`.
+> **Note on planned / downstream modules:** No `pyproject.toml`, `src/`, `app/`, or `notebooks/` exist yet. When downstream modeling (PyTorch LSTM / hybrid MLP+LSTM), Streamlit demo UI (consuming `demo_scenarios.joblib`), or unit tests are added, place them in dedicated directories (`src/`, `tests/`, `app/`, `notebooks/`, or new `Member_XX_*` folders) as specified in `.agent-tasks/current-task.md`.
+
+### v2 Artifact Schema (`artifacts/v2/`, about 1.13 GB)
+
+`N_total = 590,540` rows, sorted by `TransactionDT`, then `TransactionID`. Row `i` is the same transaction in every array.
+
+| File | Shape | Dtype | Contents |
+|---|---|---|---|
+| `X_num.npy` | `[590540, 415]` | float32 | Columns 0-381: scaled numerics, **not clipped**. Columns 382-414: 33 missing flags (0.0/1.0) |
+| `X_cat.npy` | `[590540, 48]` | int32 | Category IDs: 31 string columns and 17 numeric codes |
+| `y.npy` | `[590540]` | int64 | `isFraud` target |
+| `seq_idx.npy` | `[590540, 5]` | int32 | Row numbers of the card's last 5 transactions, oldest first, right-padded with `-1` |
+| `seq_len.npy` | `[590540]` | int64 | Real steps per sequence, 1-5 |
+| `transaction_dt.npy`, `card1.npy`, `transaction_id.npy` | `[590540]` | int64 | Metadata only, never direct model features |
+| `preprocessor.joblib` | - | dict | Fitted train-only state for `preprocessing.transform` |
+| `feature_schema.json` | - | JSON | Column names and order, ranges, flag definitions, cardinalities, splits |
+| `sequence_metadata.json` | - | JSON | Sequence and padding conventions |
+| `demo_scenarios.joblib` | - | dict | Three test-split examples for the demo UI |
+
+| Split | Rows `[start, stop)` | Count | Fraud |
+|---|---|---|---|
+| train | `[0, 413378)` | 413,378 | 14,538 (3.52%) |
+| val | `[413378, 501959)` | 88,581 | 3,042 (3.43%) |
+| test | `[501959, 590540)` | 88,581 | 3,083 (3.48%) |
+
+- **Read `feature_schema.json`** for names, ranges and cardinalities instead of hardcoding them.
+- **Category IDs:** 0 = padding, 1 = missing, 2 = unknown, 3 and up = categories seen in train. `cardinality` includes the reserved IDs, so use it directly as `nn.Embedding(num_embeddings=cardinality, padding_idx=0)`.
+- **Current transaction:** it sits at step `seq_len[i] - 1`, not always at the last step.
+- **Never index with `-1` directly:** `X[-1]` is the last test row and would leak future data. Use `sequence_eng.gather_windows`, or mask equivalently, so padding becomes `0.0` in `X_num` and `0` in `X_cat`.
+- **Regenerating:** run `preprocessing.py --out-dir <dir>`, then `sequence_eng.py --artifact-dir <dir>`. Both refuse to overwrite existing files.
 
 ---
 
@@ -35,9 +69,9 @@ ieee-fraud-detection/
 
 - **Language & Runtime:** Python 3.12 (`python`)
 - **Installed / Core Libraries:**
-  - Data & Preprocessing (currently in use): `numpy`, `pandas`, `scikit-learn` (`SimpleImputer`, `OrdinalEncoder`, `StandardScaler`), `joblib`
-  - Deep Learning (downstream modeling): `torch` (PyTorch — LSTM / hybrid MLP+LSTM operating on `sequences_lstm.npz` with shape `[N, 5, F]`)
-  - Demo UI (downstream, if added): `streamlit` (consuming `Member_04_Sequence_Engineering/artifacts/demo_scenarios.joblib`)
+  - Data & Preprocessing (currently in use): `numpy`, `pandas`, `joblib`; `scikit-learn` for metrics and reading v1 artifacts
+  - Deep Learning (downstream modeling): `torch` (PyTorch — hybrid MLP+LSTM; the Dataset builds `[B, 5, F]` windows from the flat `artifacts/v2/` arrays)
+  - Demo UI (downstream, if added): `streamlit` (consuming `artifacts/v2/demo_scenarios.joblib`)
 - **Test Runner:** `pytest -q` (pytest 9.x installed)
 - **Syntax / Quick Check:** `python -m py_compile <path/to/file.py>` (no linter such as `ruff` or `flake8` is currently installed)
 - **Training Hardware:** Final model training runs on an NVIDIA RTX 5090 (32 GB VRAM, Blackwell `sm_120`), which needs a PyTorch wheel built for CUDA 12.8 or newer.
