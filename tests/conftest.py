@@ -1,12 +1,11 @@
-"""Run unmodified copies of the two import-time scripts on synthetic data."""
+"""Seeded synthetic transactions and temporary v2 artifacts."""
 
 import atexit
-import importlib.util
 import random
 import shutil
+import sys
 from pathlib import Path
 from tempfile import gettempdir
-from types import ModuleType
 from uuid import uuid4
 
 import numpy as np
@@ -15,8 +14,10 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PREPROCESSING = Path("Member_03_Preprocessing/preprocessing.py")
-SEQUENCE_ENG = Path("Member_04_Sequence_Engineering/sequence_eng.py")
+sys.path.insert(0, str(REPO_ROOT))
+
+from Member_03_Preprocessing import preprocessing
+from Member_04_Sequence_Engineering import sequence_eng
 
 
 @pytest.fixture(autouse=True)
@@ -25,64 +26,39 @@ def seed_randomness():
     np.random.seed(0)
 
 
-def make_transactions(n: int = 400, seed: int = 0) -> pd.DataFrame:
-    rng = np.random.default_rng(seed)
+@pytest.fixture(scope="session")
+def transactions() -> pd.DataFrame:
+    rng = np.random.default_rng(0)
+    n = 400
     rows = np.arange(n)  # [N]
-    df = pd.DataFrame(
-        {
-            "TransactionID": 1_000_000 + rows,
-            "isFraud": ((rows + 1) % 10 == 0).astype(np.int64),
-            "TransactionDT": rng.integers(60, 600, size=n).cumsum(),
-            "TransactionAmt": rng.uniform(5, 500, size=n).round(2),
-            "card1": 1000 + rng.permutation(rows % 8),
-            "V1": rng.normal(size=n),
-            "V2": rng.normal(size=n),
-            "ProductCD": rng.choice(["W", "C", "R", "H", "S"], size=n),
-        }
-    )  # [N, 8]
-    for column in ("V1", "ProductCD"):
-        df.loc[rng.choice(n, size=n // 5, replace=False), column] = np.nan
+    times = rng.integers(60, 600, size=n).cumsum()
+    times[[21, 280, 340]] = times[[20, 279, 339]]  # Include ties across split boundaries.
+    cards = 1000 + rows % 8
+    # Card 1007 returns in test after being absent throughout validation.
+    cards[280:340] = 1000 + rows[280:340] % 7
+    df = pd.DataFrame({
+        "TransactionID": 1_000_000 + rows,
+        "isFraud": ((rows + 1) % 10 == 0).astype(np.int64),
+        "TransactionDT": times,
+        "card1": cards,
+        "V1": rng.normal(size=n).round(5),
+        "card2": rng.choice([-300.0, 2.0, 3.25, 10.0, 150.0], size=n),
+        "TransactionAmt": rng.uniform(5, 500, size=n).round(3),
+        "ProductCD": rng.choice(["W", "C", "R"], size=n),
+        "V2": rng.normal(size=n).round(5),
+        "V3": rng.normal(size=n).round(5),
+        "V4": rng.normal(size=n).round(5),
+        "id_01": -7.0,
+    })  # [N, C]
+    df.loc[rows % 7 == 0, ["V1", "V2"]] = np.nan
+    df.loc[rows % 11 == 2, "V3"] = np.nan
+    df.loc[:279, "V4"] = np.nan  # Always missing in train.
+    df.loc[280, "V2"] = 12.0  # Only V1 is missing here.
+    df.loc[341, "V2"] = np.nan  # Only V2 is missing here.
+    df.loc[rows % 13 == 0, ["ProductCD", "card2"]] = np.nan
+    df.loc[[281, 342], ["ProductCD", "card2"]] = ["unseen", 9999.0]
+    df.loc[379, "TransactionAmt"] = 5000.25
     return df
-
-
-def _load_copy(path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"{path.stem}_{uuid4().hex}", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def run_pipeline(df: pd.DataFrame, root: Path) -> tuple[ModuleType, ModuleType]:
-    root = root.resolve()
-    assert not root.is_relative_to(REPO_ROOT)
-    results = root / "results"
-    results.mkdir()
-    df.to_csv(results / "merged_train_data.csv", index=False)
-
-    # Both scripts derive all data and artifact paths from their own __file__.
-    for relative in (PREPROCESSING, SEQUENCE_ENG):
-        dest = root / relative
-        dest.parent.mkdir()
-        shutil.copyfile(REPO_ROOT / relative, dest)
-        resolved = dest.resolve(strict=True)
-        assert resolved.is_relative_to(root)
-        assert not resolved.is_relative_to(REPO_ROOT)
-
-    m3 = _load_copy(root / PREPROCESSING)
-    m4 = _load_copy(root / SEQUENCE_ENG)
-    m4.splits.close()  # The arrays are in memory. Release the temp NPZ on Windows.
-    return m3, m4
-
-
-@pytest.fixture(name="make_transactions")
-def transactions_factory():
-    return make_transactions
-
-
-@pytest.fixture(name="run_pipeline")
-def pipeline_runner():
-    return run_pipeline
 
 
 def _new_root(tmp_path_factory) -> Path:
@@ -104,6 +80,24 @@ def pipeline_root(tmp_path_factory) -> Path:
     return _new_root(tmp_path_factory)
 
 
+def _preprocess(df: pd.DataFrame, root: Path, max_rows: int | None = None) -> Path:
+    input_csv = root / "synthetic.csv"
+    df.to_csv(input_csv, index=False)
+    out_dir = root / "artifacts" / "v2"
+    preprocessing.run(input_csv, out_dir, max_rows)
+    return out_dir
+
+
+@pytest.fixture
+def run_preprocessing(pipeline_root):
+    def run(df: pd.DataFrame, max_rows: int | None = None) -> Path:
+        return _preprocess(df, pipeline_root, max_rows)
+
+    return run
+
+
 @pytest.fixture(scope="session")
-def pipeline(tmp_path_factory) -> tuple[ModuleType, ModuleType]:
-    return run_pipeline(make_transactions(), _new_root(tmp_path_factory))
+def pipeline(tmp_path_factory, transactions) -> Path:
+    out_dir = _preprocess(transactions, _new_root(tmp_path_factory))
+    sequence_eng.run(out_dir)
+    return out_dir
