@@ -1,0 +1,22 @@
+.agent-tasks/
+
+# Datasets & ML artifacts
+*.csv
+*.parquet
+*.pkl
+*.joblib
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+artifacts/
+results/
+
+# Python / environment
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.ipynb_checkpoints/
+.env
