@@ -1,4 +1,4 @@
-"""Build causal card histories as row indices into the flat v2 table."""
+"""Build causal UID and broad histories as row indices into the flat v3 table."""
 
 import argparse
 import json
@@ -8,8 +8,12 @@ import joblib
 import numpy as np
 
 
-SEQ_LEN, PAD_INDEX = 5, -1
-OUTPUT_FILES = ("seq_idx.npy", "seq_len.npy", "demo_scenarios.joblib", "sequence_metadata.json")
+SEQ_LEN, PAD_INDEX, DEMO_STEPS = 16, -1, 5
+SEQUENCE_KEYS = ("uid", "broad")
+OUTPUT_FILES = (
+    *(f"seq_{field}_{key}.npy" for key in SEQUENCE_KEYS for field in ("idx", "len")),
+    "demo_scenarios.joblib", "sequence_metadata.json",
+)
 SCENARIO_NAMES = {
     "stable": "Stable Behavior",
     "rapid_activity": "Rapid Activity",
@@ -98,21 +102,19 @@ def _select_scenarios(labels: np.ndarray, spans: np.ndarray, amounts: np.ndarray
 def _demo_scenarios(
     schema: dict, state: dict, seq_idx: np.ndarray, lengths: np.ndarray,
     cards: np.ndarray, times: np.ndarray, labels: np.ndarray,
-    x_num: np.ndarray, x_cat: np.ndarray,
+    x_num: np.ndarray, x_cat: np.ndarray, transaction_amt: np.ndarray,
 ) -> dict:
-    """Select full histories from [N, T] and gather [T, F] features only for winners."""
+    """Select the last five valid UID steps from [N, T] and gather winners [5, F]."""
     start, stop = schema["splits"]["test"]
-    rows = start + np.flatnonzero(lengths[start:stop] == SEQ_LEN)  # [K] global row numbers
+    rows = start + np.flatnonzero(lengths[start:stop] >= DEMO_STEPS)  # [K] global row numbers
     if "TransactionAmt" not in state["numeric_columns"]:
         for key in SCENARIO_NAMES:
             print(f"Skipping {key}: TransactionAmt is unavailable")
         return {}
-    histories = seq_idx[rows]  # [K, T] full histories only, no -1
+    steps = lengths[rows, None] - DEMO_STEPS + np.arange(DEMO_STEPS)
+    histories = seq_idx[rows[:, None], steps]  # [K, 5], no -1
     spans = times[rows] - times[histories[:, 0]]  # [K]
-    j = state["numeric_columns"].index("TransactionAmt")
-    amounts = x_num[histories, j].astype(np.float64)  # [K, T]
-    amounts *= state["scales"][j]
-    amounts += state["means"][j]
+    amounts = transaction_amt[histories]  # [K, 5] original float64 USD
     choices = _select_scenarios(labels[rows], spans, amounts)
 
     scenarios = {}
@@ -122,23 +124,25 @@ def _demo_scenarios(
             continue
         k = choices[key]
         row = rows[k]
-        indices = histories[k]  # [T]
+        indices = histories[k]  # [5]
         scenarios[key] = {
             "name": name,
             "row_index": int(row),
             "card1": int(cards[row]),
             "label": int(labels[row]),
             "amounts_usd": amounts[k].tolist(),
-            "time_deltas_sec": np.diff(times[indices]).tolist(),  # [T - 1]
+            "time_deltas_sec": np.diff(times[indices]).tolist(),  # [4]
             "seq_idx": indices.copy(),
-            "X_num": x_num[indices],  # [T, F_num]
-            "X_cat": x_cat[indices],  # [T, F_cat]
+            "X_num": x_num[indices],  # [5, F_num]
+            "X_cat": x_cat[indices],  # [5, F_cat]
         }
     return scenarios
 
 
 def _check_output_dir(artifact_dir: Path) -> None:
     root = Path(__file__).resolve().parents[1]
+    if artifact_dir.is_relative_to((root / "artifacts" / "v2").resolve()):
+        raise ValueError(f"Refusing to write inside the v2 artifact directory: {artifact_dir}")
     for module in ("Member_03_Preprocessing", "Member_04_Sequence_Engineering"):
         if artifact_dir.is_relative_to((root / module / "artifacts").resolve()):
             raise ValueError(f"Refusing to write inside a v1 artifact directory: {artifact_dir}")
@@ -153,9 +157,11 @@ def run(artifact_dir: Path) -> None:
     _check_output_dir(artifact_dir)
     with (artifact_dir / "feature_schema.json").open(encoding="utf-8") as stream:
         schema = json.load(stream)
+    if schema.get("format_version") != 3:
+        raise ValueError("Expected v3 feature schema (format_version 3)")
     state = joblib.load(artifact_dir / "preprocessor.joblib")
-    if schema["format_version"] != 2 or state["format_version"] != 2:
-        raise ValueError("Expected v2 preprocessing artifacts")
+    if state.get("format_version") != 3:
+        raise ValueError("Expected v3 preprocessor (format_version 3)")
 
     # Memory-map the flat arrays. Never materialize an [N_total, T, F] feature tensor.
     def load_array(filename: str) -> np.ndarray:
@@ -163,16 +169,30 @@ def run(artifact_dir: Path) -> None:
 
     cards = load_array("card1.npy")  # [N_total]
     times = load_array("transaction_dt.npy")  # [N_total]
+    ids = load_array("transaction_id.npy")  # [N_total], order check only
+    amounts = load_array("transaction_amt.npy")  # [N_total] USD
+    entities = {key: load_array(f"{key}.npy") for key in SEQUENCE_KEYS}  # each [N_total]
     labels = load_array("y.npy")  # [N_total]
     x_num = load_array("X_num.npy")  # [N_total, F_num]
     x_cat = load_array("X_cat.npy")  # [N_total, F_cat]
-    if any(len(a) != schema["n_rows"] for a in (cards, times, labels, x_num, x_cat)):
+    arrays = (cards, times, ids, amounts, labels, x_num, x_cat, *entities.values())
+    if any(len(a) != schema["n_rows"] for a in arrays):
         raise ValueError("Flat table lengths disagree with feature_schema.json")
+    if np.any((times[1:] == times[:-1]) & (ids[1:] <= ids[:-1])):
+        raise ValueError("transaction_id must increase for tied transaction_dt")
 
-    seq_idx, lengths = build_sequence_index(cards, times)  # [N_total, T], [N_total]
-    scenarios = _demo_scenarios(schema, state, seq_idx, lengths, cards, times, labels, x_num, x_cat)
+    for key, entity in entities.items():
+        seq_idx, lengths = build_sequence_index(entity, times)  # [N_total, T], [N_total]
+        if key == "uid":
+            scenarios = _demo_scenarios(
+                schema, state, seq_idx, lengths, cards, times, labels, x_num, x_cat, amounts
+            )
+        for field, array in (("idx", seq_idx), ("len", lengths)):
+            with (artifact_dir / f"seq_{field}_{key}.npy").open("xb") as stream:
+                np.save(stream, array, allow_pickle=False)
     metadata = {
-        "format_version": 2,
+        "format_version": 3,
+        "sequence_keys": list(SEQUENCE_KEYS),
         "n_rows": len(cards),
         "seq_len": SEQ_LEN,
         "pad_index": PAD_INDEX,
@@ -185,10 +205,6 @@ def run(artifact_dir: Path) -> None:
             "Direct indexing with -1 reads the final test row and leaks future data."
         ),
     }
-    with (artifact_dir / "seq_idx.npy").open("xb") as stream:
-        np.save(stream, seq_idx, allow_pickle=False)
-    with (artifact_dir / "seq_len.npy").open("xb") as stream:
-        np.save(stream, lengths, allow_pickle=False)
     with (artifact_dir / "demo_scenarios.joblib").open("xb") as stream:
         joblib.dump(scenarios, stream)
     with (artifact_dir / "sequence_metadata.json").open("x", encoding="utf-8") as stream:
@@ -198,7 +214,7 @@ def run(artifact_dir: Path) -> None:
 def main(argv: list[str] | None = None) -> None:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--artifact-dir", type=Path, default=root / "artifacts" / "v2")
+    parser.add_argument("--artifact-dir", type=Path, default=root / "artifacts" / "v3")
     args = parser.parse_args(argv)
     run(args.artifact_dir)
 

@@ -10,27 +10,54 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from .data import DeviceTable, iter_batches
+from .data import (
+    SEQUENCE_KEYS, DeviceTable, iter_batches, plr_column_indices, select_numeric_columns,
+    validate_schema,
+)
 from .metrics import calibrated_probs
-from .model import HybridMLPLSTM, ModelConfig
+from .model import FraudModel, ModelConfig, build_model
 
 
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 3
 
 
-def cpu_state(model: HybridMLPLSTM) -> dict[str, Tensor]:
+def cpu_state(model: FraudModel) -> dict[str, Tensor]:
     """Snapshot each parameter, including independent storage when training on CPU."""
     return {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
 
 
-def save_checkpoint(path: Path, model: HybridMLPLSTM, meta: dict) -> None:
+def _input_metadata(meta: dict, config: ModelConfig) -> dict:
+    """Validate the mapping between a saved v3 schema and model input dimensions."""
+    schema = meta["feature_schema"]
+    validate_schema(schema)
+    key = meta.get("sequence_key", "uid")
+    if key not in SEQUENCE_KEYS:
+        raise ValueError("Invalid checkpoint sequence_key")
+    dropped = tuple(meta.get("drop_groups", ()))
+    numeric = schema["numeric"]
+    columns = select_numeric_columns(numeric, dropped)
+    cards = tuple(c["cardinality"] for c in schema["categorical"]["columns"])
+    if len(columns) != config.n_num or cards != config.cardinalities:
+        raise ValueError("Checkpoint input widths or cardinalities disagree with model config")
+    if config.plr_dim and config.plr_indices != plr_column_indices(numeric, columns):
+        raise ValueError("Checkpoint PLR indices disagree with ordered numeric columns")
+    retained = set(columns)
+    return {
+        "sequence_key": key, "drop_groups": list(dropped), "numeric_columns": list(columns),
+        "dropped_columns": [name for name in numeric["columns"] if name not in retained],
+    }
+
+
+def save_checkpoint(path: Path, model: FraudModel, meta: dict) -> None:
     """Write a complete checkpoint beside its destination, then atomically publish it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():
         raise FileExistsError(f"Refusing to overwrite checkpoint {path}")
     payload = {
         **meta,
+        **(_input_metadata(meta, model.config) if "feature_schema" in meta else {}),
         "format_version": CHECKPOINT_VERSION,
+        "arch": model.config.arch,
         "state_dict": cpu_state(model),
         "model_config": asdict(model.config),
         "time_gap_scale": model.config.time_gap_scale,
@@ -48,14 +75,20 @@ def save_checkpoint(path: Path, model: HybridMLPLSTM, meta: dict) -> None:
 
 def load_checkpoint(
     path: Path, device: str | torch.device = "cpu"
-) -> tuple[HybridMLPLSTM, dict]:
+) -> tuple[FraudModel, dict]:
     payload = torch.load(path, map_location=device, weights_only=True)
     if payload.get("format_version") != CHECKPOINT_VERSION:
-        raise ValueError("Unsupported hybrid checkpoint format_version")
+        raise ValueError(f"Expected checkpoint format_version {CHECKPOINT_VERSION}")
     config = ModelConfig(**payload["model_config"])
+    if payload.get("arch") != config.arch:
+        raise ValueError("Checkpoint arch disagrees with model config")
+    if "feature_schema" in payload:
+        for field, expected in _input_metadata(payload, config).items():
+            if payload.get(field) != expected:
+                raise ValueError(f"Checkpoint {field} disagrees with feature schema")
     if payload["time_gap_scale"] != config.time_gap_scale:
         raise ValueError("Checkpoint time-gap scale disagrees with model config")
-    model = HybridMLPLSTM(config).to(device)
+    model = build_model(config).to(device)
     model.load_state_dict(payload.pop("state_dict"))
     return model.eval(), payload
 
@@ -80,7 +113,7 @@ def tf32_mode(device: torch.device, enabled: bool):
 
 @torch.inference_mode()
 def predict_logits(
-    model: HybridMLPLSTM, table: DeviceTable, rows: Tensor, batch_size: int
+    model: FraudModel, table: DeviceTable, rows: Tensor, batch_size: int
 ) -> np.ndarray:
     """Evaluate [N_split] CPU row numbers in order and return [N_split] float32 logits."""
     model.eval()
@@ -92,7 +125,7 @@ def predict_logits(
             # Only the CPU reload of a CUDA run transfers already-gathered windows.
             outputs.append(model(
                 batch.x_num.to(device), batch.x_cat.to(device),
-                batch.gaps.to(device), batch.lengths,
+                batch.gaps.to(device), batch.ages.to(device), batch.lengths,
             ))  # [B]
     return torch.cat(outputs).cpu().numpy()  # [N_split]
 
@@ -119,7 +152,7 @@ def _max_diff(a: np.ndarray, b: np.ndarray) -> float | None:
 
 @torch.no_grad()
 def reload_parity(
-    path: Path, model: HybridMLPLSTM, table: DeviceTable, threshold: float,
+    path: Path, model: FraudModel, table: DeviceTable, threshold: float,
     platt: tuple[float, float], batch_size: int = 2048, *,
     validation_logits: np.ndarray | None = None,
 ) -> dict:
@@ -128,6 +161,11 @@ def reload_parity(
     if validation_logits is None:
         validation_logits = predict_logits(model, table, rows, batch_size)
     reloaded, saved = load_checkpoint(path, table.device)
+    if "feature_schema" in saved and (
+        saved["schema_sha256"] != table.schema_sha256 or saved["sequence_key"] != table.sequence_key
+        or tuple(saved["numeric_columns"]) != table.numeric_columns
+    ):
+        raise ValueError("Checkpoint input selection disagrees with the validation table")
     same = predict_logits(reloaded, table, rows, batch_size)  # [N_val]
     same_diff = _max_diff(validation_logits, same)
 

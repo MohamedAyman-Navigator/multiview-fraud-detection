@@ -1,4 +1,4 @@
-"""Seeded synthetic transactions and temporary v2 artifacts."""
+"""Seeded synthetic transactions and temporary v3 artifacts."""
 
 import atexit
 import random
@@ -49,6 +49,8 @@ def transactions() -> pd.DataFrame:
         "V3": rng.normal(size=n).round(5),
         "V4": rng.normal(size=n).round(5),
         "id_01": -7.0,
+        "addr1": 142,
+        "D1": times // 86400,  # Stable start day, including across midnight.
     })  # [N, C]
     df.loc[rows % 7 == 0, ["V1", "V2"]] = np.nan
     df.loc[rows % 11 == 2, "V3"] = np.nan
@@ -57,6 +59,7 @@ def transactions() -> pd.DataFrame:
     df.loc[341, "V2"] = np.nan  # Only V2 is missing here.
     df.loc[rows % 13 == 0, ["ProductCD", "card2"]] = np.nan
     df.loc[[281, 342], ["ProductCD", "card2"]] = ["unseen", 9999.0]
+    df.loc[330:333, "D1"] = 42  # Four new UIDs for short validation and reload checks.
     df.loc[379, "TransactionAmt"] = 5000.25
     return df
 
@@ -83,7 +86,7 @@ def pipeline_root(tmp_path_factory) -> Path:
 def _preprocess(df: pd.DataFrame, root: Path, max_rows: int | None = None) -> Path:
     input_csv = root / "synthetic.csv"
     df.to_csv(input_csv, index=False)
-    out_dir = root / "artifacts" / "v2"
+    out_dir = root / "artifacts" / "v3"
     preprocessing.run(input_csv, out_dir, max_rows)
     return out_dir
 
@@ -99,6 +102,16 @@ def run_preprocessing(pipeline_root):
 @pytest.fixture(scope="session")
 def pipeline(tmp_path_factory, transactions) -> Path:
     out_dir = _preprocess(transactions, _new_root(tmp_path_factory))
+    sequence_eng.run(out_dir)
+    return out_dir
+
+
+@pytest.fixture(scope="session")
+def short_pipeline(tmp_path_factory, transactions) -> Path:
+    """One-batch CLI fixture with both labels per split and some short validation histories."""
+    frame = transactions.iloc[:100].copy()
+    frame["card1"] = 1000 + np.arange(len(frame)) % 5
+    out_dir = _preprocess(frame, _new_root(tmp_path_factory))
     sequence_eng.run(out_dir)
     return out_dir
 

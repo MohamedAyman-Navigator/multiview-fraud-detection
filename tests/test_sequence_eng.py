@@ -7,9 +7,10 @@ import numpy as np
 import pytest
 
 from Member_04_Sequence_Engineering import sequence_eng as seq
+from Member_03_Preprocessing.causal_features import entity_ids
 
 
-def _reference(cards: np.ndarray, width: int = 5) -> tuple[np.ndarray, np.ndarray]:
+def _reference(cards: np.ndarray, width: int = 16) -> tuple[np.ndarray, np.ndarray]:
     """Search each prefix independently of the vectorized grouping implementation."""
     indices = np.full((len(cards), width), -1, dtype=np.int32)  # [N, T]
     lengths = np.empty(len(cards), dtype=np.int64)  # [N]
@@ -20,11 +21,12 @@ def _reference(cards: np.ndarray, width: int = 5) -> tuple[np.ndarray, np.ndarra
     return indices, lengths
 
 
-def test_saved_history_matches_continuous_reference(pipeline, transactions):
-    expected, expected_lengths = _reference(transactions.card1.to_numpy())
-    indices = np.load(pipeline / "seq_idx.npy")  # [N, T]
-    lengths = np.load(pipeline / "seq_len.npy")  # [N]
-    assert indices.shape == (400, 5) and indices.dtype == np.int32
+@pytest.mark.parametrize("key", ["uid", "broad"])
+def test_saved_history_matches_continuous_reference(pipeline, transactions, key):
+    expected, expected_lengths = _reference(entity_ids(transactions)[key])
+    indices = np.load(pipeline / f"seq_idx_{key}.npy")  # [N, T]
+    lengths = np.load(pipeline / f"seq_len_{key}.npy")  # [N]
+    assert indices.shape == (400, 16) and indices.dtype == np.int32
     assert lengths.shape == (400,) and lengths.dtype == np.int64
     np.testing.assert_array_equal(indices, expected, strict=True)
     np.testing.assert_array_equal(lengths, expected_lengths, strict=True)
@@ -33,14 +35,15 @@ def test_saved_history_matches_continuous_reference(pipeline, transactions):
         assert ((history >= 0) & (history < 280)).any()
 
 
-def test_current_row_right_padding_and_causality(pipeline):
-    indices = np.load(pipeline / "seq_idx.npy")
-    lengths = np.load(pipeline / "seq_len.npy")
-    cards = np.load(pipeline / "card1.npy")
+@pytest.mark.parametrize("key", ["uid", "broad"])
+def test_current_row_right_padding_and_causality(pipeline, key):
+    indices = np.load(pipeline / f"seq_idx_{key}.npy")
+    lengths = np.load(pipeline / f"seq_len_{key}.npy")
+    cards = np.load(pipeline / f"{key}.npy")
     rows = np.arange(len(cards))  # [N]
-    assert ((lengths >= 1) & (lengths <= 5)).all()
+    assert ((lengths >= 1) & (lengths <= 16)).all()
     np.testing.assert_array_equal(indices[rows, lengths - 1], rows)
-    valid = np.arange(5) < lengths[:, None]  # [N, T]
+    valid = np.arange(16) < lengths[:, None]  # [N, T]
     np.testing.assert_array_equal(indices[~valid], -1)
     assert (indices[valid] >= 0).all()
     assert (indices <= rows[:, None]).all()
@@ -59,16 +62,17 @@ def test_custom_lengths_and_equal_timestamps(width):
         np.testing.assert_array_equal(lengths, expected_lengths, strict=True)
 
 
+@pytest.mark.parametrize("key", ["uid", "broad"])
 def test_later_features_and_cards_cannot_alter_earlier_windows(
-    pipeline, transactions, run_preprocessing
+    pipeline, transactions, run_preprocessing, key
 ):
     start = 357
     later = transactions.copy()
     later.loc[start:, ["card1", "TransactionAmt", "V1", "ProductCD"]] = [77, 1e7, np.nan, "later"]
     changed = run_preprocessing(later)
     seq.run(changed)
-    original = np.load(pipeline / "seq_idx.npy")  # [N, T]
-    updated = np.load(changed / "seq_idx.npy")
+    original = np.load(pipeline / f"seq_idx_{key}.npy")  # [N, T]
+    updated = np.load(changed / f"seq_idx_{key}.npy")
     np.testing.assert_array_equal(updated[:start], original[:start])
     assert not np.array_equal(updated[start:], original[start:])
     for name in ("X_num.npy", "X_cat.npy"):
@@ -81,7 +85,7 @@ def test_later_features_and_cards_cannot_alter_earlier_windows(
 @pytest.mark.parametrize(("filename", "pad"), [("X_num.npy", 0.0), ("X_cat.npy", 0)])
 def test_padding_never_exposes_the_final_row(pipeline, filename, pad):
     flat = np.load(pipeline / filename)  # [N_total, F]
-    indices = np.load(pipeline / "seq_idx.npy")[[0, 1, 8, 9, 280, 340, 398, 399]]  # [B, T]
+    indices = np.load(pipeline / "seq_idx_uid.npy")[[0, 1, 8, 9, 280, 340, 398, 399]]  # [B, T]
     valid = indices != -1
     includes_last = (indices == len(flat) - 1).any(axis=1)
     assert (~valid).any() and includes_last.any() and (~includes_last).any()
@@ -129,12 +133,14 @@ def test_invalid_sequence_inputs():
 def test_output_files_and_sequence_metadata(pipeline):
     assert {p.name for p in pipeline.iterdir()} == {
         "X_num.npy", "X_cat.npy", "y.npy", "transaction_dt.npy", "card1.npy", "transaction_id.npy",
-        "preprocessor.joblib", "feature_schema.json", "seq_idx.npy", "seq_len.npy",
+        "preprocessor.joblib", "feature_schema.json", "seq_idx_uid.npy", "seq_len_uid.npy",
+        "uid.npy", "broad.npy", "transaction_amt.npy", "seq_idx_broad.npy", "seq_len_broad.npy",
         "sequence_metadata.json", "demo_scenarios.joblib",
     }
     metadata = json.loads((pipeline / "sequence_metadata.json").read_text(encoding="utf-8"))
-    assert metadata["format_version"] == 2 and metadata["n_rows"] == 400
-    assert metadata["seq_len"] == 5 and metadata["pad_index"] == -1
+    assert metadata["format_version"] == 3 and metadata["n_rows"] == 400
+    assert metadata["sequence_keys"] == ["uid", "broad"]
+    assert metadata["seq_len"] == 16 and metadata["pad_index"] == -1
     assert metadata["padding_side"] == "right" and metadata["include_current_tx"] is True
     assert metadata["current_row_position"] == "seq_len[i] - 1"
     assert metadata["pad_values"] == {"X_cat": 0, "X_num": 0.0}
@@ -143,7 +149,7 @@ def test_output_files_and_sequence_metadata(pipeline):
 
 def test_demo_selection_and_recovered_amounts(pipeline, transactions):
     demos = joblib.load(pipeline / "demo_scenarios.joblib")
-    expected, lengths = _reference(transactions.card1.to_numpy())
+    expected, lengths = _reference(entity_ids(transactions)["uid"], width=5)
     rows = np.flatnonzero(lengths[340:] == 5) + 340
     amounts = transactions.TransactionAmt.to_numpy()[expected[rows]]  # [K, T] raw USD
     times = transactions.TransactionDT.to_numpy()
@@ -174,15 +180,13 @@ def test_demo_selection_and_recovered_amounts(pipeline, transactions):
         np.testing.assert_array_equal(demo["seq_idx"], history, strict=True)
         np.testing.assert_array_equal(demo["X_num"], x_num[history], strict=True)  # [T, F_num]
         np.testing.assert_array_equal(demo["X_cat"], x_cat[history], strict=True)  # [T, F_cat]
-        np.testing.assert_allclose(
-            demo["amounts_usd"], transactions.TransactionAmt.iloc[history], atol=2e-5, rtol=1e-6
-        )
+        np.testing.assert_array_equal(demo["amounts_usd"], transactions.TransactionAmt.iloc[history])
         np.testing.assert_array_equal(demo["time_deltas_sec"], np.diff(times[history]))
 
 
 def test_demo_fallbacks_ignore_incomplete_histories(transactions, run_preprocessing):
     df = transactions.copy()
-    df["TransactionDT"] = np.arange(len(df))
+    df["TransactionDT"], df["D1"] = np.arange(len(df)), 0
     df["card1"], df["isFraud"], df["TransactionAmt"] = 12, 0, 10.0
     df.loc[340, ["card1", "isFraud", "TransactionAmt"]] = [13, 1, 10000.0]
     df.loc[350, "TransactionAmt"] = 500.0
@@ -214,7 +218,26 @@ def test_skip_only_the_scenarios_without_candidates(transactions, run_preprocess
 def test_no_amount_column_still_builds_the_index(transactions, run_preprocessing, capsys):
     out = run_preprocessing(transactions.drop(columns="TransactionAmt"))
     seq.run(out)
-    expected, _ = _reference(transactions.card1.to_numpy())
-    np.testing.assert_array_equal(np.load(out / "seq_idx.npy"), expected)
+    for key, numbers in entity_ids(transactions).items():
+        expected, _ = _reference(numbers)
+        np.testing.assert_array_equal(np.load(out / f"seq_idx_{key}.npy"), expected)
     assert joblib.load(out / "demo_scenarios.joblib") == {}
     assert "TransactionAmt" in capsys.readouterr().out
+
+
+def test_demo_uses_last_five_valid_uid_steps_even_with_partial_history(transactions, run_preprocessing):
+    df = transactions.assign(card1=np.arange(len(transactions)), isFraud=0)
+    df.loc[393:, "card1"] = 500
+    df.loc[393:, "card2"] = np.arange(7)  # All seven steps differ under the broad key.
+    df.loc[399, "isFraud"] = 1
+    out = run_preprocessing(df)
+    seq.run(out)
+    demos = joblib.load(out / "demo_scenarios.joblib")
+    np.testing.assert_array_equal(demos["sudden_spike"]["seq_idx"], np.arange(395, 400))
+    np.testing.assert_array_equal(demos["sudden_spike"]["amounts_usd"], df.TransactionAmt.iloc[-5:])
+
+
+def test_reject_previous_schema_before_reading_any_arrays(pipeline_root):
+    (pipeline_root / "feature_schema.json").write_text('{"format_version": 2}', encoding="utf-8")
+    with pytest.raises(ValueError, match="v3"):
+        seq.run(pipeline_root)

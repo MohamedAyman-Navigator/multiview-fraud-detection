@@ -88,12 +88,20 @@ def calibrated_probs(logits: np.ndarray, platt: tuple[float, float]) -> np.ndarr
     return expit(slope * np.asarray(logits, dtype=np.float64) + intercept)
 
 
+def log_loss(scores: np.ndarray, labels: np.ndarray) -> float:
+    """Stable unweighted binary log loss for [N] logits and labels, including extremes."""
+    scores = np.asarray(scores, dtype=np.float64)
+    if scores.ndim != 1 or scores.shape != labels.shape:
+        raise ValueError("Expected matching logits and labels [N]")
+    return float(np.logaddexp(0.0, np.where(labels == 1, -scores, scores)).mean())
+
+
 def _probability_metrics(scores: np.ndarray, labels: np.ndarray) -> dict[str, float]:
     """Compute probability-sensitive metrics from [N] raw or calibrated scores."""
     probs = expit(scores)
     return {
         "brier_score": float(np.mean((probs - labels) ** 2)),
-        "log_loss": float(np.logaddexp(0.0, np.where(labels == 1, -scores, scores)).mean()),
+        "log_loss": log_loss(scores, labels),
         "mean_predicted_probability": float(probs.mean()),
     }
 
