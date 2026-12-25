@@ -12,6 +12,7 @@
 *.ckpt
 artifacts/
 results/
+runs/
 
 # Python / environment
 __pycache__/

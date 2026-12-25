@@ -101,3 +101,29 @@ def pipeline(tmp_path_factory, transactions) -> Path:
     out_dir = _preprocess(transactions, _new_root(tmp_path_factory))
     sequence_eng.run(out_dir)
     return out_dir
+
+
+@pytest.fixture(scope="session")
+def single_threaded_torch():
+    import torch
+
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(previous)
+
+
+@pytest.fixture
+def hybrid_seed(single_threaded_torch, seed_randomness):
+    import torch
+
+    torch.manual_seed(0)
+
+
+@pytest.fixture
+def cpu_table(pipeline, hybrid_seed):
+    import torch
+
+    from src.hybrid.data import DeviceTable
+
+    return DeviceTable.load(pipeline, torch.device("cpu"))
