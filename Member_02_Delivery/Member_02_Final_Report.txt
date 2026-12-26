@@ -1,0 +1,39 @@
+
+IEEE-CIS FRAUD DETECTION
+MEMBER 02: DATA COLLECTION & EDA REPORT
+
+1. DATA COLLECTION
+The dataset was loaded successfully from the IEEE-CIS Fraud Detection dataset.
+
+2. DATASET INFORMATION
+Transaction Records: 590540
+Transaction Columns: 394
+Identity Records: 144233
+Merged Rows: 590540
+Merged Columns: 434
+
+3. DATA MERGING
+The transaction and identity datasets were merged using TransactionID.
+Merge validation: PASSED.
+Duplicate Transaction IDs: 0
+
+4. IDENTITY MATCHING
+Matched Identity Records: 144233
+Unmatched Identity Records: 446307
+Identity Match Percentage: 24.42%
+Identity Missing Percentage: 75.58%
+
+5. EXPLORATORY DATA ANALYSIS
+Missing values were inspected.
+Fraud and legitimate transaction distributions were analyzed.
+Transaction amount statistics were calculated.
+Fraud rates by product category and card type were examined.
+Relevant visualizations were generated.
+
+6. CONCLUSION
+The data collection and initial exploratory data analysis were completed.
+The merged dataset contains 590540 rows and 434 columns.
+The merge was validated successfully.
+The dataset is ready for the next preprocessing stage.
+
+Member 02 - Data Collection & EDA

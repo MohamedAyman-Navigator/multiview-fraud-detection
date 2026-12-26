@@ -1,0 +1,29 @@
+.agent-tasks/
+
+# Datasets & ML artifacts
+*.csv
+*.parquet
+*.pkl
+*.joblib
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+artifacts/
+results/
+runs/
+
+# Exported bundles stay local; only the report figures are tracked
+exports/*
+!exports/ai314_figures/
+exports/ai314_figures/*
+!exports/ai314_figures/*.png
+
+# Python / environment
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.ipynb_checkpoints/
+.env
