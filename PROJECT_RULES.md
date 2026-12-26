@@ -70,7 +70,7 @@ ieee-fraud-detection/
 - **Current transaction:** it sits at step `seq_len[i] - 1`, not always at the last step.
 - **Never index with `-1` directly:** `X[-1]` is the last test row and would leak future data. Use `sequence_eng.gather_windows`, or mask equivalently, so padding becomes `0.0` in `X_num` and `0` in `X_cat`.
 - **Regenerating:** run `preprocessing.py --out-dir <dir>`, then `sequence_eng.py --artifact-dir <dir>`. Both refuse to overwrite existing files.
-- **v2:** `artifacts/v2/` has the older schema (5-step `card1` sequences, 415 numeric columns). The code that built and trained on it is at commits `51f63f6` and `29325f3`. Current code reads v3 only.
+- **v2:** `artifacts/v2/` has the older schema (5-step `card1` sequences, 415 numeric columns). The code that built and trained on it is at commits `12d314d` and `9cc9673`. Current code reads v3 only.
 
 ---
 
